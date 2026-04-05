@@ -1,0 +1,59 @@
+name: Sync with upstream Umami
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # Monday 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Add upstream remote
+        run: |
+          git remote add upstream https://github.com/umami-software/umami.git || true
+          git fetch upstream master
+
+      - name: Attempt merge
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git merge upstream/master --no-edit || echo "has_conflicts=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create PR (clean merge)
+        if: steps.merge.outputs.has_conflicts != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="upstream-sync/$(date +%Y%m%d)"
+          git checkout -b "$BRANCH"
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "chore: sync upstream umami $(date +%Y-%m-%d)" \
+            --body "Automated weekly sync from upstream umami-software/umami master branch." \
+            --base master --head "$BRANCH"
+
+      - name: Flag conflicts
+        if: steps.merge.outputs.has_conflicts == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git merge --abort
+          BRANCH="upstream-sync/conflicts-$(date +%Y%m%d)"
+          git checkout -b "$BRANCH"
+          git merge upstream/master --no-commit || true
+          git add -A
+          git commit -m "chore: upstream sync with conflicts $(date +%Y-%m-%d)" --no-verify
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "⚠️ chore: upstream sync CONFLICTS $(date +%Y-%m-%d)" \
+            --body "Automated sync has merge conflicts that need manual resolution." \
+            --base master --head "$BRANCH" --label "conflicts"
